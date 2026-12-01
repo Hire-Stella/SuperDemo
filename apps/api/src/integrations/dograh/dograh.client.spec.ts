@@ -113,3 +113,125 @@ describe('buildStageGraph latency', () => {
     expect(putBody).toHaveProperty('workflow_definition');
   });
 });
+
+/** Answers like Dograh from a path → body map; records every write. */
+function stubRoutes(routes: Record<string, unknown>) {
+  const writes: { url: string; method: string; body: Record<string, unknown> }[] = [];
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string, init: { method: string; body?: string }) => {
+      if (init.method !== 'GET') writes.push({ url, method: init.method, body: init.body ? JSON.parse(init.body) : {} });
+      const path = url.replace('https://dograh.invalid/api/v1', '');
+      if (init.method === 'POST' && path.endsWith('/publish')) {
+        return new Response(JSON.stringify({ status: 'published', version_number: 2 }), { status: 200 });
+      }
+      if (init.method === 'PUT') return new Response('{}', { status: 200 });
+      if (path in routes) return new Response(JSON.stringify(routes[path]), { status: 200 });
+      return new Response(JSON.stringify({ detail: 'Not Found' }), { status: 404 });
+    }),
+  );
+  return { client: new DograhClient('https://dograh.invalid', 'test-key'), writes };
+}
+
+const QUANTISED = '15dd7b55-6c38-405e-b246-76e2d4ea4448';
+const CONNECTIONS = [
+  { uuid: QUANTISED, connection_settings: { base_url: 'https://gemma-q.invalid/v1' } },
+  { uuid: 'other', connection_settings: { base_url: ' https://gemma-it.invalid/v1/ ' } },
+];
+const ORG_DEFAULT = {
+  '/model-connections/default': { model_configuration_uuid: 'org-default' },
+  '/model-connections/model-configurations/org-default': {
+    configuration: {
+      llm: {
+        provider_connection_uuid: 'other',
+        settings: { model: 'gemma-4-26b-a4b-it', temperature: 0.3, disable_thinking: true, bridge_model: 'g' },
+      },
+    },
+  },
+};
+
+describe('pinWorkflowLlm', () => {
+  it('overrides only the llm, copies the default settings, keeps the rest and publishes', async () => {
+    const { client, writes } = stubRoutes({
+      ...ORG_DEFAULT,
+      '/workflow/fetch/7': { workflow_configurations: { max_call_duration: 300, model_configuration_override: null } },
+    });
+    const r = await client.pinWorkflowLlm(7, { connectionUuid: QUANTISED, model: 'gemma-4-26b-a4b-w4a16' });
+
+    expect(r).toEqual({ published: true, detail: 'v2' });
+    const put = writes.find((w) => w.method === 'PUT')!;
+    expect(put.url).toMatch(/\/workflow\/7$/);
+    expect(put.body).toEqual({
+      workflow_configurations: {
+        max_call_duration: 300,
+        model_configuration_override: {
+          llm: {
+            provider_connection_uuid: QUANTISED,
+            settings: { model: 'gemma-4-26b-a4b-w4a16', temperature: 0.3, disable_thinking: true, bridge_model: 'g' },
+          },
+        },
+      },
+    });
+    expect(writes.at(-1)!.url).toMatch(/\/workflow\/7\/publish$/);
+  });
+
+  it('writes nothing when the current configuration cannot be read', async () => {
+    const { client, writes } = stubRoutes({ ...ORG_DEFAULT });
+    await expect(
+      client.pinWorkflowLlm(7, { connectionUuid: QUANTISED, model: 'gemma-4-26b-a4b-w4a16' }),
+    ).rejects.toThrow();
+    expect(writes).toEqual([]);
+  });
+});
+
+describe('voiceModelEndpoint', () => {
+  const ACCOUNT = {
+    '/user/configurations/user': { llm: { base_url: 'https://gemma-it.invalid/v1', model: 'gemma-4-26b-a4b-it', api_key: '****' } },
+    '/model-connections/provider-connections': CONNECTIONS,
+  };
+
+  it("wakes the workflow's own llm override, not the account default", async () => {
+    const { client } = stubRoutes({
+      ...ACCOUNT,
+      '/workflow/fetch/7': {
+        workflow_configurations: {
+          model_configuration_override: {
+            llm: { provider_connection_uuid: QUANTISED, settings: { model: 'gemma-4-26b-a4b-w4a16' } },
+          },
+        },
+      },
+    });
+    expect(await client.voiceModelEndpoint(7)).toEqual({
+      baseUrl: 'https://gemma-q.invalid/v1',
+      model: 'gemma-4-26b-a4b-w4a16',
+      apiKey: null,
+    });
+  });
+
+  it('follows a named model configuration the workflow points to', async () => {
+    const { client } = stubRoutes({
+      ...ACCOUNT,
+      '/workflow/fetch/7': { workflow_configurations: { model_configuration_override: { model_configuration_uuid: 'named' } } },
+      '/model-connections/model-configurations/named': {
+        configuration: { llm: { provider_connection_uuid: 'other', settings: { model: 'gemma-x' } } },
+      },
+    });
+    expect(await client.voiceModelEndpoint(7)).toEqual({
+      baseUrl: 'https://gemma-it.invalid/v1',
+      model: 'gemma-x',
+      apiKey: null,
+    });
+  });
+
+  it('falls back to the account default when the workflow sets no model', async () => {
+    const { client } = stubRoutes({
+      ...ACCOUNT,
+      '/workflow/fetch/7': { workflow_configurations: { model_configuration_override: null } },
+    });
+    expect(await client.voiceModelEndpoint(7)).toEqual({
+      baseUrl: 'https://gemma-it.invalid/v1',
+      model: 'gemma-4-26b-a4b-it',
+      apiKey: null,
+    });
+  });
+});

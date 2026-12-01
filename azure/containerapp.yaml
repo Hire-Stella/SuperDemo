@@ -110,6 +110,10 @@ properties:
             value: __DOGRAH_BASE_URL__
           - name: DOGRAH_API_KEY
             secretRef: dograh-api-key
+          # The Dograh provider connection every new agent is pinned to (the
+          # quantised Gemma 26B); the model name defaults in code.
+          - name: DOGRAH_AGENT_LLM_CONNECTION
+            value: __DOGRAH_AGENT_LLM_CONNECTION__
           # dograh:end
           # Recordings land on the mounted share below, not the container disk.
           - name: STORAGE_DRIVER

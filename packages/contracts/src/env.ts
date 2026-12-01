@@ -97,6 +97,24 @@ export const ApiEnv = z
     VOICE_MODEL_API_KEY: optionalStr,
 
     /**
+     * The LLM every workflow SuperDemo creates in Dograh is pinned to: a Dograh
+     * provider connection (its uuid, from Model connections) and the model name
+     * that connection's server serves.
+     *
+     * Optional. Unset, new workflows carry no model override and run on the
+     * Dograh organisation's default configuration, as before. Set, each new
+     * agent gets a workflow-level `llm` override, so it keeps that model even
+     * if the organisation default is moved elsewhere. Used for the quantised
+     * Gemma 26B (`gemma-4-26b-a4b-w4a16`), which schedules on L40S/A100 in two
+     * regions instead of waiting for an H100.
+     */
+    DOGRAH_AGENT_LLM_CONNECTION: optionalStr,
+    DOGRAH_AGENT_LLM_MODEL: z
+      .string()
+      .optional()
+      .transform((v) => v?.trim() || 'gemma-4-26b-a4b-w4a16'),
+
+    /**
      * Which model writes the landing-page copy during website enrichment.
      *
      * Separate from LLM_DRIVER, which is the *conversation* brain: that one runs

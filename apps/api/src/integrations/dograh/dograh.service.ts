@@ -491,8 +491,10 @@ export class DograhService {
       if (cached && Date.now() - cached.at < HEALTH_URL_TTL_MS) {
         endpoint = cached.endpoint;
       } else {
-        const { client } = await this.clientFor(orgId);
-        endpoint = await client.voiceModelEndpoint();
+        // The page's own agent: it may run on a different server than the
+        // account default (see pinAgentLlm), and that server is the one to wake.
+        const { client, pub } = await this.clientFor(orgId);
+        endpoint = await client.voiceModelEndpoint(pub.workflowId);
         this.modelEndpoints.set(orgId, { endpoint, at: Date.now() });
       }
     } catch (e) {
@@ -716,6 +718,8 @@ export class DograhService {
         useCase: brief.useCase || 'inbound enquiry handling',
         activityDescription: brief.activityDescription,
       });
+      // First, so the stage rebuild and the chat twin both inherit it.
+      await this.pinAgentLlm(client, created.id);
 
       /*
        * Replace the generated skeleton with a routed, multi-stage graph.
@@ -882,6 +886,7 @@ export class DograhService {
           `${specs[kind].job} Everything below is the text of their own website.\n\n` +
           brief.scraped.slice(0, 12_000),
       });
+      await this.pinAgentLlm(client, created.id);
       const definition = created.workflow_definition;
       if (definition && typeof definition === 'object') {
         // Best-effort, as in buildAgentFor: an agent without the facts block
@@ -991,6 +996,31 @@ export class DograhService {
    *
    * Best-effort: a failure here costs the Inbox entries, not the agent.
    */
+  /**
+   * Pin a workflow SuperDemo just created to the configured agent LLM
+   * (DOGRAH_AGENT_LLM_CONNECTION + DOGRAH_AGENT_LLM_MODEL), so every new agent
+   * runs on the quantised Gemma whatever the Dograh organisation default is.
+   *
+   * Unset connection: nothing happens and the workflow runs on the default.
+   * Best-effort: an agent on the default model still answers calls, so a
+   * failure is logged and the build carries on.
+   */
+  private async pinAgentLlm(client: DograhClient, workflowId: number): Promise<void> {
+    const connectionUuid = this.env.DOGRAH_AGENT_LLM_CONNECTION;
+    if (!connectionUuid) return;
+    const model = this.env.DOGRAH_AGENT_LLM_MODEL;
+    try {
+      const r = await client.pinWorkflowLlm(workflowId, { connectionUuid, model });
+      this.log.log(
+        `dograh: workflow ${workflowId} pinned to ${model} (published=${r.published}${r.detail ? `, ${r.detail}` : ''})`,
+      );
+    } catch (e) {
+      this.log.warn(
+        `dograh: workflow ${workflowId} left on the default model — ${e instanceof Error ? e.message : e}`,
+      );
+    }
+  }
+
   private async registerForImport(orgId: string, client: DograhClient, ids: (number | null)[]): Promise<void> {
     const add = ids.filter((id): id is number => typeof id === 'number');
     if (add.length === 0) return;

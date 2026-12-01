@@ -145,7 +145,7 @@ FLAT="$(printf '%s%s' "$STACK" "$ORG" | tr -cd '[:alnum:]' | tr '[:upper:]' '[:l
 # builds every centre's demo-call agents.
 if [[ -f .env ]]; then
   for v in ELEVENLABS_API_KEY ELEVENLABS_AGENT_ID ELEVENLABS_BRIDGE_SECRET ELEVENLABS_WEBHOOK_SECRET \
-           DOGRAH_BASE_URL DOGRAH_API_KEY; do
+           DOGRAH_BASE_URL DOGRAH_API_KEY DOGRAH_AGENT_LLM_CONNECTION; do
     if [[ -z "${!v:-}" ]]; then
       val="$(grep -E "^${v}=" .env | head -1 | cut -d= -f2- | tr -d '"' || true)"
       [[ -n "$val" ]] && export "$v=$val"
@@ -375,7 +375,7 @@ export LOCATION="$LOC" ENV_ID ACR ACR_PASSWORD TAG IMAGE_REPO SHARE \
   DATABASE_URL REDIS_URL JWT_ACCESS_SECRET JWT_REFRESH_SECRET CRM_SECRET_KEY \
   WEB_ORIGIN ELEVENLABS_API_KEY ELEVENLABS_AGENT_ID \
   ELEVENLABS_BRIDGE_SECRET ELEVENLABS_WEBHOOK_SECRET \
-  DOGRAH_BASE_URL DOGRAH_API_KEY
+  DOGRAH_BASE_URL DOGRAH_API_KEY DOGRAH_AGENT_LLM_CONNECTION
 
 if az containerapp show -g "$RG" -n "$APP" -o none 2>/dev/null; then
   API_HOST="$(az containerapp show -g "$RG" -n "$APP" --query 'properties.configuration.ingress.fqdn' -o tsv)"
