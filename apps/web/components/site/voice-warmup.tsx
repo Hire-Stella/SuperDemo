@@ -21,6 +21,8 @@ const LOADER_MS = 25_000;
  * seconds before it arrived.
  */
 const GIVE_UP_MS = 180_000;
+/** Longest one warm-up request may take; just over the API's own per-attempt limit. */
+const WARMUP_REQUEST_MS = 20_000;
 /** Pause between warm-up attempts while the model is still coming up. */
 const RETRY_MS = 2_000;
 /** How long 100% stays on screen once the model has answered. */
@@ -49,7 +51,11 @@ type Warmup = { ready: boolean; ms: number; skipped?: boolean };
  */
 function warmVoice(slug: string, fresh: boolean): Promise<Warmup> {
   const q = fresh ? '?fresh=1' : '';
-  return fetch(`${API}/api/public/sites/${encodeURIComponent(slug)}/voice-warmup${q}`, { method: 'POST' })
+  // Bounded, so one request that never returns cannot freeze the loader: it
+  // counts as "not ready yet" and the next attempt goes out.
+  const signal =
+    typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal ? AbortSignal.timeout(WARMUP_REQUEST_MS) : undefined;
+  return fetch(`${API}/api/public/sites/${encodeURIComponent(slug)}/voice-warmup${q}`, { method: 'POST', signal })
     .then((r) => (r.ok ? (r.json() as Promise<Warmup>) : { ready: false, ms: 0 }))
     .catch(() => ({ ready: false, ms: 0 }));
 }

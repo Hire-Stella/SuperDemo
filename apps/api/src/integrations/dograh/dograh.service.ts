@@ -62,8 +62,13 @@ export interface VoiceWarmup {
   /** The account's model is hosted, so there was nothing to wake. */
   skipped?: boolean;
 }
-/** Long enough for a Modal cold start to load a 26B model; past it, call anyway. */
-const WARMUP_TIMEOUT_MS = 90_000;
+/**
+ * One wake-up attempt. Short on purpose: the page retries every couple of
+ * seconds for up to three minutes, and a cold Modal server answers 503 at once
+ * rather than holding the request, so a long wait only means one stuck request
+ * holds every visitor's loader (they share it) without learning anything.
+ */
+const WARMUP_TIMEOUT_MS = 15_000;
 /** Treated as warm this long after a good ping, well inside Modal's idle window. */
 const WARM_FOR_MS = 60_000;
 /** How long a centre's model endpoint is trusted before Dograh is asked again. */
@@ -543,6 +548,10 @@ export class DograhService {
       } catch (e) {
         this.log.warn(`warm-up: ${endpoint.model} did not answer — ${e instanceof Error ? e.message : e}`);
       }
+      // Ask Dograh again on the next attempt: the agent may have moved to
+      // another model server, and a cached address would keep waking the old
+      // one for the rest of the cache window while the page sits at 99%.
+      this.modelEndpoints.delete(orgId);
       return { ready: false, ms: Date.now() - t0 };
     })().finally(() => {
       entry.inflight = null;

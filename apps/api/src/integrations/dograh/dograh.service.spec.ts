@@ -196,3 +196,56 @@ describe('DograhService.testConnection', () => {
     expect(r.detail).toMatch(/Could not reach https:\/\/down\.dograh/);
   });
 });
+
+describe('DograhService.warmVoiceModel', () => {
+  /**
+   * Dograh says workflow 7 runs on `server`; `/health` there answers `health`.
+   * Counts how often Dograh is asked where the model lives.
+   */
+  function stubModel(state: { server: string; health: Record<string, number> }) {
+    let lookups = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL) => {
+        const url = String(input);
+        if (url.endsWith('/workflow/fetch/7')) {
+          lookups++;
+          return Response.json({
+            workflow_configurations: {
+              model_configuration_override: { llm: { provider_connection_uuid: 'conn', settings: { model: 'm' } } },
+            },
+          });
+        }
+        if (url.endsWith('/model-connections/provider-connections')) {
+          return Response.json([{ uuid: 'conn', connection_settings: { base_url: `${state.server}/v1` } }]);
+        }
+        if (url.endsWith('/health')) {
+          const host = new URL(url).origin;
+          return new Response('', { status: state.health[host] ?? 503 });
+        }
+        return new Response('{}', { status: 404 });
+      }),
+    );
+    return () => lookups;
+  }
+
+  it('asks Dograh again after a failed attempt, so a moved model is woken at its new server', async () => {
+    const svc = harness({ env: ENV_PAIR });
+    const state = { server: 'https://old.model', health: { 'https://new.model': 200 } as Record<string, number> };
+    const lookups = stubModel(state);
+
+    expect((await svc.warmVoiceModel('org', { fresh: true })).ready).toBe(false); // old server never starts
+    state.server = 'https://new.model'; // the agent is moved to another server
+    expect((await svc.warmVoiceModel('org', { fresh: true })).ready).toBe(true);
+    expect(lookups()).toBe(2);
+  });
+
+  it('keeps the cached address while the model answers', async () => {
+    const svc = harness({ env: ENV_PAIR });
+    const lookups = stubModel({ server: 'https://new.model', health: { 'https://new.model': 200 } });
+
+    await svc.warmVoiceModel('org', { fresh: true });
+    await svc.warmVoiceModel('org', { fresh: true });
+    expect(lookups()).toBe(1);
+  });
+});
