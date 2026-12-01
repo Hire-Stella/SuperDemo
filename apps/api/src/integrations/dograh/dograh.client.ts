@@ -50,6 +50,26 @@ export const TURN_START_DEFAULTS = {
 const ROUTE_ONLY_TO_ACT =
   'A question the verified facts already answer is not a reason to switch: answer it where you are.';
 
+/** A self-hosted model server to wake: OpenAI-compatible, `/v1` included. */
+export type VoiceModelEndpoint = { baseUrl: string; model: string; apiKey: string | null };
+
+function asRecord(v: unknown): Record<string, unknown> | null {
+  return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+}
+
+/** A usable endpoint, or null for a hosted model (no base URL) or bad data. */
+function endpointOf(baseUrl: unknown, model: unknown, apiKey: string | null): VoiceModelEndpoint | null {
+  const base = typeof baseUrl === 'string' ? baseUrl.trim() : '';
+  const name = typeof model === 'string' ? model.trim() : '';
+  if (!base || !name) return null;
+  try {
+    new URL(base);
+  } catch {
+    return null;
+  }
+  return { baseUrl: base.replace(/\/+$/, ''), model: name, apiKey };
+}
+
 export class DograhClient {
   private readonly log = new Logger(DograhClient.name);
 
@@ -249,33 +269,106 @@ export class DograhClient {
    * nodes and prompts, so both modes are genuinely the same agent.
    */
   /**
-   * This account's self-hosted voice model, or null when there is nothing of
-   * ours to wake.
+   * The self-hosted voice model a call will run on, or null when there is
+   * nothing of ours to wake.
    *
-   * Read from the account's own model settings rather than configured on our
-   * side, so it follows the model when Dograh is pointed somewhere else. Only a
-   * self-hosted model has a `base_url` (an OpenAI-compatible server, `/v1`
-   * included); a hosted API (Gemini, OpenAI) never sleeps, so it returns null
-   * and the caller skips the wait. The key is the model server's own and must
-   * never leave the API.
+   * With a workflow id, that workflow's own model wins: a workflow-level `llm`
+   * override, or the named model configuration it points to. Without one (or
+   * when the workflow sets neither) it is the account's default model. Read
+   * from Dograh rather than configured on our side, so it follows the model
+   * when Dograh is pointed somewhere else — waking the org default while the
+   * agent runs on another server would leave the agent's own server asleep.
+   *
+   * Only a self-hosted model has a `base_url` (an OpenAI-compatible server,
+   * `/v1` included); a hosted API (Gemini, OpenAI) never sleeps, so it returns
+   * null and the caller skips the wait. The key is the model server's own and
+   * must never leave the API.
    */
-  async voiceModelEndpoint(): Promise<{ baseUrl: string; model: string; apiKey: string | null } | null> {
+  async voiceModelEndpoint(workflowId?: number | null): Promise<VoiceModelEndpoint | null> {
+    if (workflowId) {
+      const own = await this.workflowModelEndpoint(workflowId);
+      if (own !== undefined) return own;
+    }
     const cfg = await this.call<{ llm?: { base_url?: unknown; model?: unknown; api_key?: unknown } }>(
       '/user/configurations/user',
     );
     const llm = cfg?.llm;
-    const base = typeof llm?.base_url === 'string' ? llm.base_url.trim() : '';
-    const model = typeof llm?.model === 'string' ? llm.model.trim() : '';
-    if (!base || !model) return null;
-    try {
-      new URL(base);
-    } catch {
-      return null;
-    }
     // Dograh masks the key in this response (`****…`); a masked key is no key.
     const raw = typeof llm?.api_key === 'string' ? llm.api_key.trim() : '';
-    const apiKey = raw && !/[*•]/.test(raw) ? raw : null;
-    return { baseUrl: base.replace(/\/+$/, ''), model, apiKey };
+    return endpointOf(llm?.base_url, llm?.model, raw && !/[*•]/.test(raw) ? raw : null);
+  }
+
+  /**
+   * A workflow's own model, or `undefined` when it has none and runs on the
+   * account default. Reads the override's `llm` service, else the named model
+   * configuration it references, then the provider connection's `base_url`.
+   * No key: a connection's credentials are never returned, so a wake-up for
+   * one is a health check.
+   */
+  private async workflowModelEndpoint(workflowId: number): Promise<VoiceModelEndpoint | null | undefined> {
+    const wf = await this.call<{ workflow_configurations?: unknown }>(`/workflow/fetch/${workflowId}`);
+    const override = asRecord(asRecord(wf?.workflow_configurations)?.model_configuration_override);
+    let llm = asRecord(override?.llm);
+    if (!llm?.provider_connection_uuid && typeof override?.model_configuration_uuid === 'string') {
+      const named = await this.call<{ configuration?: unknown }>(
+        `/model-connections/model-configurations/${override.model_configuration_uuid}`,
+      );
+      llm = asRecord(asRecord(named?.configuration)?.llm);
+    }
+    const connection = llm?.provider_connection_uuid;
+    if (typeof connection !== 'string' || !connection) return undefined;
+
+    const connections = await this.call<unknown>('/model-connections/provider-connections');
+    const row = (Array.isArray(connections) ? connections : [])
+      .map(asRecord)
+      .find((c) => c?.uuid === connection);
+    return endpointOf(asRecord(row?.connection_settings)?.base_url, asRecord(llm?.settings)?.model, null);
+  }
+
+  /**
+   * Pin a workflow to one LLM: a workflow-level `llm` override on the given
+   * provider connection and model, then publish so the live version has it.
+   *
+   * The rest of the LLM settings (temperature, thinking, the realtime bridge)
+   * are copied from the account default, so only the server and model change;
+   * STT, TTS and the fallback rules are not overridden and stay the account's.
+   * `workflow_configurations` is a whole object on Dograh's side, so the
+   * current one is read and only the override changes. If it cannot be read
+   * this throws rather than writing a partial configuration over it.
+   */
+  async pinWorkflowLlm(
+    workflowId: number,
+    llm: { connectionUuid: string; model: string },
+  ): Promise<{ published: boolean; detail?: string }> {
+    const defaults = await this.defaultLlmSettings().catch(() => ({}));
+    const current = await this.call<{ workflow_configurations?: unknown }>(`/workflow/fetch/${workflowId}`);
+    const cfg = asRecord(current?.workflow_configurations) ?? {};
+    const override = asRecord(cfg.model_configuration_override) ?? {};
+    await this.call(`/workflow/${workflowId}`, {
+      method: 'PUT',
+      body: {
+        workflow_configurations: {
+          ...cfg,
+          model_configuration_override: {
+            ...override,
+            llm: { provider_connection_uuid: llm.connectionUuid, settings: { ...defaults, model: llm.model } },
+          },
+        },
+      },
+      timeoutMs: 60_000,
+    });
+    return this.publishWorkflow(workflowId);
+  }
+
+  /** The account default configuration's LLM settings, without its model. */
+  private async defaultLlmSettings(): Promise<Record<string, unknown>> {
+    const ref = await this.call<{ model_configuration_uuid?: unknown }>('/model-connections/default');
+    if (typeof ref?.model_configuration_uuid !== 'string') return {};
+    const named = await this.call<{ configuration?: unknown }>(
+      `/model-connections/model-configurations/${ref.model_configuration_uuid}`,
+    );
+    const { model: _model, ...rest } = asRecord(asRecord(asRecord(named?.configuration)?.llm)?.settings) ?? {};
+    return rest;
   }
 
   async duplicateWorkflow(workflowId: number): Promise<{ id: number; name: string }> {

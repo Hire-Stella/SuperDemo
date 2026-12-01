@@ -33,6 +33,9 @@ VARS=(
 # fallback; without one the Dograh lines are dropped from the output and centres
 # use the Dograh saved on the platform page instead.
 : "${DOGRAH_BASE_URL:=https://voice.hirestella.ai}"
+# The "gemma 26b" connection on voice.hirestella.ai: quantised Gemma 26B, which
+# schedules on L40S/A100 instead of waiting for an H100. See env.ts.
+: "${DOGRAH_AGENT_LLM_CONNECTION:=15dd7b55-6c38-405e-b246-76e2d4ea4448}"
 
 missing=()
 for v in "${VARS[@]}"; do
@@ -46,7 +49,7 @@ fi
 
 cp "$TEMPLATE" "$OUT"
 if [[ -n "${DOGRAH_API_KEY:-}" ]]; then
-  VARS+=(DOGRAH_BASE_URL DOGRAH_API_KEY)
+  VARS+=(DOGRAH_BASE_URL DOGRAH_API_KEY DOGRAH_AGENT_LLM_CONNECTION)
 else
   # Drop every line from a "dograh:begin" marker to its "dograh:end".
   OUT="$OUT" python3 - <<'PY'
