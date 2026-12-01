@@ -6,7 +6,7 @@ import { DOGRAH_AGENT_NAME } from '@superdemo/contracts';
 const API = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3101';
 
 /**
- * How long the ring takes to reach 99%: a typical cold start. It holds at 99%
+ * How long the percentage takes to reach 99%: a typical cold start. It holds at 99%
  * if the model needs longer — the call never starts before the model answers.
  */
 const LOADER_MS = 25_000;
@@ -162,8 +162,8 @@ function usePercent(since: number, phase: 'loading' | 'done' | 'unavailable'): n
   return Math.min(99, Math.floor(((now - since) / LOADER_MS) * 100));
 }
 
-/** Circumference of the ring below (r = 26). */
-const RING = 2 * Math.PI * 26;
+/** Bars in the scale loader below; each starts a little after the one before. */
+const BARS = [0, 1, 2, 3, 4];
 
 function VoiceLoader({
   since,
@@ -197,13 +197,15 @@ function VoiceLoader({
   padding:1.75rem 2rem;border-radius:var(--widget-radius,1.25rem);min-width:15rem;
   max-width:calc(100vw - 2rem);background:var(--card,#fff);color:var(--card-foreground,#111);
   text-align:center;box-shadow:0 1.5rem 3rem -0.75rem rgba(0,0,0,.4);}
-#stella-voice-loading .ring{position:relative;width:5rem;height:5rem;outline:none;border:0;}
-#stella-voice-loading svg{width:100%;height:100%;transform:rotate(-90deg);}
-#stella-voice-loading .track{stroke:color-mix(in oklab,var(--widget-accent,var(--primary,#2563eb)) 18%,transparent);}
-#stella-voice-loading .fill{stroke:var(--widget-accent,var(--primary,#2563eb));
-  stroke-dasharray:${RING.toFixed(2)};transition:stroke-dashoffset .1s linear;}
-#stella-voice-loading .pct{position:absolute;inset:0;display:grid;place-items:center;
-  font-size:1.125rem;font-weight:600;font-variant-numeric:tabular-nums;}
+#stella-voice-loading .scale{display:flex;flex-direction:column;align-items:center;gap:.625rem;}
+#stella-voice-loading .bars{display:flex;align-items:center;gap:.3125rem;height:3rem;}
+#stella-voice-loading .bar{width:.375rem;height:100%;border-radius:999px;
+  background:var(--widget-accent,var(--primary,#2563eb));transform-origin:center;
+  animation:stella-voice-scale 1s cubic-bezier(.2,.68,.18,1.08) infinite;}
+#stella-voice-loading .scale.idle .bar{animation:none;transform:scaleY(.35);
+  background:color-mix(in oklab,var(--widget-accent,var(--primary,#2563eb)) 30%,transparent);}
+@keyframes stella-voice-scale{0%,100%{transform:scaleY(.35);}50%{transform:scaleY(1);}}
+#stella-voice-loading .pct{font-size:1.125rem;font-weight:600;font-variant-numeric:tabular-nums;}
 #stella-voice-loading .title{font-size:1rem;font-weight:600;}
 #stella-voice-loading .sub{font-size:.8125rem;opacity:.7;margin-top:.25rem;}
 #stella-voice-loading .actions{display:flex;gap:.5rem;justify-content:center;}
@@ -213,34 +215,26 @@ function VoiceLoader({
   color:var(--widget-on-accent,var(--primary-foreground,#fff));}
 #stella-voice-loading .ghost{background:transparent;color:inherit;
   border-color:color-mix(in oklab,currentColor 25%,transparent);}
-@media (prefers-reduced-motion:reduce){#stella-voice-loading .fill{transition:none;}}
+@media (prefers-reduced-motion:reduce){#stella-voice-loading .bar{animation-duration:3s;}}
 `,
         }}
       />
       <div id="stella-voice-loading" role="status" aria-live="polite">
         <div className="card">
           <div
-            className="ring"
+            className={unavailable ? 'scale idle' : 'scale'}
             role="progressbar"
             aria-valuemin={0}
             aria-valuemax={100}
             aria-valuenow={percent}
             aria-label={`Loading ${DOGRAH_AGENT_NAME}`}
           >
-            <svg viewBox="0 0 60 60" aria-hidden>
-              <circle className="track" cx="30" cy="30" r="26" fill="none" strokeWidth="4" />
-              <circle
-                className="fill"
-                cx="30"
-                cy="30"
-                r="26"
-                fill="none"
-                strokeWidth="4"
-                strokeLinecap="round"
-                style={{ strokeDashoffset: RING * (1 - percent / 100) }}
-              />
-            </svg>
-            <span className="pct">{percent}%</span>
+            <div className="bars" aria-hidden>
+              {BARS.map((i) => (
+                <span key={i} className="bar" style={{ animationDelay: `${i * 0.1 - 0.5}s` }} />
+              ))}
+            </div>
+            {!unavailable && <span className="pct">{percent}%</span>}
           </div>
           <div>
             <div className="title">
